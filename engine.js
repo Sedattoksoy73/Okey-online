@@ -332,13 +332,67 @@ class OkeyEngine {
         const tile = pile.pop();
         const p = this.players[playerIndex];
         p.tiles.push(tile);
+        p.drawnDiscardTileId = tile.id;
         if (!p.hasOpened) {
             p.mustOpenThisTurn = true;
-            p.drawnDiscardTileId = tile.id;
         }
         this.turnPhase = 'discard';
         this.captureTurnUndoSnapshot(playerIndex);
         return tile;
+    }
+
+    // Yandan aldığı taşı geri bırakabilir mi?
+    getActiveDrawnDiscardTileId(playerIndex) {
+        const p = this.players[playerIndex];
+        if (!p) return null;
+        if (p.drawnDiscardTileId !== null && p.drawnDiscardTileId !== undefined) {
+            return p.drawnDiscardTileId;
+        }
+        if (
+            this.turnHasUndoableActions &&
+            this.turnUndoSnapshot &&
+            this.turnUndoSnapshot.playerIndex === playerIndex &&
+            this.turnUndoSnapshot.drawnDiscardTileId !== null &&
+            this.turnUndoSnapshot.drawnDiscardTileId !== undefined
+        ) {
+            return this.turnUndoSnapshot.drawnDiscardTileId;
+        }
+        return null;
+    }
+
+    canReturnDrawnDiscard(playerIndex) {
+        return Boolean(
+            !this.gameOver &&
+            this.turn === playerIndex &&
+            this.turnPhase === 'discard' &&
+            this.getActiveDrawnDiscardTileId(playerIndex) !== null
+        );
+    }
+
+    // Yandan aldığı taşı geri bırak (aynı tur açılan/işlenen taşları da geri alır)
+    returnDrawnDiscard(playerIndex) {
+        if (!this.canReturnDrawnDiscard(playerIndex)) {
+            return { success: false };
+        }
+        if (this.canUndoTurn(playerIndex)) {
+            this.undoCurrentTurnPlays(playerIndex);
+        }
+        const p = this.players[playerIndex];
+        const tileId = this.getActiveDrawnDiscardTileId(playerIndex);
+        const tileIdx = p.tiles.findIndex(t => t.id === tileId);
+        if (tileIdx === -1) {
+            return { success: false };
+        }
+        const returnedTile = p.tiles.splice(tileIdx, 1)[0];
+        const prevPlayer = (playerIndex + 3) % 4;
+        this.discards[prevPlayer].push(returnedTile);
+        p.drawnDiscardTileId = null;
+        p.mustOpenThisTurn = false;
+        this.turnPhase = 'draw';
+        this.turnUndoSnapshot = null;
+        this.turnHasUndoableActions = false;
+        this.turnMeldLayoffCounts = new Map();
+        return { success: true, tile: returnedTile };
     }
 
     // Bir taşın masadaki açık perlere işlenip işlenemeyeceğini kontrol et (İşlek taş cezası için)

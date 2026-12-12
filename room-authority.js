@@ -12,7 +12,7 @@
     // Gerçek oyuncu katıldıkça ilk çıkarılacak bot her zaman Mert, sonra Berk, en son Zeynep'tir.
     const BOT_REMOVAL_ORDER = ['Mert', 'Berk', 'Zeynep'];
     const BOT_ADD_ORDER = ['Zeynep', 'Berk', 'Mert'];
-    const TURN_DURATION_MS = 30000;
+    const VALID_TURN_DURATIONS = [0, 30, 45, 60, 75];
 
     class Okey101RoomAuthority {
         constructor(options = {}) {
@@ -61,7 +61,14 @@
             return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
         }
 
+        normalizeTurnDuration(raw, fallbackBool = false) {
+            const num = Number(raw);
+            if (VALID_TURN_DURATIONS.includes(num)) return num;
+            return fallbackBool ? 30 : 0;
+        }
+
         createRoomRecord(roomCode, settings = {}) {
+            const turnDurationSec = this.normalizeTurnDuration(settings.turnDurationSec, settings.timerEnabled);
             const room = {
                 code: roomCode,
                 phase: 'lobby',
@@ -74,7 +81,8 @@
                     botDifficulty: ['easy', 'medium', 'hard'].includes(settings.botDifficulty)
                         ? settings.botDifficulty
                         : 'medium',
-                    timerEnabled: Boolean(settings.timerEnabled)
+                    turnDurationSec,
+                    timerEnabled: turnDurationSec > 0
                 },
                 engine: new OkeyEngine(),
                 aiRunning: false,
@@ -200,6 +208,8 @@
                     minPairsToOpen: engine.minPairsToOpen || 5,
                     myHand: myPlayer ? myPlayer.tiles.map(t => this.serializeTile(t)) : [],
                     canDrawFromDiscard: engine.canDrawFromDiscard(seatIndex),
+                    canReturnDrawnDiscard: engine.canReturnDrawnDiscard(seatIndex),
+                    drawnDiscardTileId: myPlayer ? myPlayer.drawnDiscardTileId : null,
                     canUndoTurn: engine.canUndoTurn(seatIndex),
                     players: engine.players.map((p, idx) => ({
                         id: p.id,
@@ -259,21 +269,32 @@
             room.turnDeadline = null;
         }
 
-        scheduleTurnTimer(room) {
-            this.clearTurnTimer(room);
-            if (!room.settings.timerEnabled || room.phase !== 'playing' || room.engine.gameOver) {
+        scheduleTurnTimer(room, preserveIfSameTurn = false) {
+            const durationSec = this.normalizeTurnDuration(room.settings.turnDurationSec, room.settings.timerEnabled);
+            if (durationSec <= 0 || room.phase !== 'playing' || room.engine.gameOver) {
+                this.clearTurnTimer(room);
                 return;
             }
             const currentTurn = room.engine.turn;
             const currentPlayer = room.engine.players[currentTurn];
             if (!currentPlayer || !currentPlayer.isHuman) {
+                this.clearTurnTimer(room);
                 return;
+            }
+
+            const now = Date.now();
+            const remainingMs = (preserveIfSameTurn && room.turnDeadline && room.turnDeadline > now)
+                ? (room.turnDeadline - now)
+                : (durationSec * 1000);
+
+            if (room.turnTimer) {
+                clearTimeout(room.turnTimer);
+                room.turnTimer = null;
             }
 
             const expectedRound = room.roundToken;
             const expectedCounter = room.engine.turnCounter;
-            const expectedPhase = room.engine.turnPhase;
-            room.turnDeadline = Date.now() + TURN_DURATION_MS;
+            room.turnDeadline = now + remainingMs;
 
             room.turnTimer = setTimeout(() => {
                 if (
@@ -281,13 +302,12 @@
                     room.engine.gameOver ||
                     room.roundToken !== expectedRound ||
                     room.engine.turn !== currentTurn ||
-                    room.engine.turnCounter !== expectedCounter ||
-                    room.engine.turnPhase !== expectedPhase
+                    room.engine.turnCounter !== expectedCounter
                 ) {
                     return;
                 }
                 this.handleHumanTurnTimeout(room, currentTurn);
-            }, TURN_DURATION_MS + 150);
+            }, remainingMs + 150);
         }
 
         handleHumanTurnTimeout(room, seat) {
@@ -296,6 +316,10 @@
             if (!player || engine.gameOver || engine.turn !== seat) return;
 
             this.clearTurnTimer(room);
+
+            if (engine.turnPhase === 'discard' && player.drawnDiscardTileId !== null && !player.hasOpened) {
+                engine.returnDrawnDiscard(seat);
+            }
 
             if (engine.turnPhase === 'draw') {
                 if (engine.deck.length === 0) {
@@ -315,7 +339,6 @@
                     } else if (engine.canUndoTurn(seat)) {
                         engine.undoCurrentTurnPlays(seat);
                     }
-                    // Zorunlu açma bayrağını süre aşımında kilitlememek için temizle
                     if (!player.hasOpened && player.mustOpenThisTurn) {
                         player.mustOpenThisTurn = false;
                     }
@@ -502,13 +525,24 @@
                 }
                 if (typeof msg.katlamali === 'boolean') room.settings.katlamali = msg.katlamali;
                 if (typeof msg.paired === 'boolean') room.settings.paired = msg.paired;
-                if (typeof msg.timerEnabled === 'boolean') room.settings.timerEnabled = msg.timerEnabled;
+                if (msg.turnDurationSec !== undefined) {
+                    const sec = this.normalizeTurnDuration(msg.turnDurationSec, false);
+                    room.settings.turnDurationSec = sec;
+                    room.settings.timerEnabled = sec > 0;
+                } else if (typeof msg.timerEnabled === 'boolean') {
+                    room.settings.timerEnabled = msg.timerEnabled;
+                    room.settings.turnDurationSec = msg.timerEnabled
+                        ? (room.settings.turnDurationSec > 0 ? room.settings.turnDurationSec : 30)
+                        : 0;
+                }
                 if (typeof msg.botDifficulty === 'string' && ['easy', 'medium', 'hard'].includes(msg.botDifficulty)) {
                     room.settings.botDifficulty = msg.botDifficulty;
                 }
                 const diffMap = { easy: 'Kolay', medium: 'Orta', hard: 'Zor' };
                 const diffLabel = diffMap[room.settings.botDifficulty || 'medium'];
-                const timerLabel = room.settings.timerEnabled ? '30sn Süreli' : 'Süresiz';
+                const timerLabel = room.settings.turnDurationSec > 0
+                    ? `${room.settings.turnDurationSec}sn Süreli`
+                    : 'Süresiz';
                 const modeDesc = `${room.settings.paired ? 'Eşli' : 'Tekli'} · ${room.settings.katlamali ? 'Katlamalı' : 'Katlamasız'} · Bot: ${diffLabel} · ${timerLabel}`;
                 room.lastMessage = `Oyun modu güncellendi: ${modeDesc}`;
                 this.broadcastRoom(room, null);
@@ -717,7 +751,7 @@
                 }
                 engine.drawFromDeck(seat);
                 room.lastMessage = `${player.name} ortadan taş çekti.`;
-                this.scheduleTurnTimer(room);
+                this.scheduleTurnTimer(room, true);
                 this.broadcastRoom(room, 'draw');
                 return;
             }
@@ -727,14 +761,31 @@
                     this.sendError(clientId, 'Bu aşamada yerden taş alamazsınız.');
                     return;
                 }
-                if (!engine.canDrawFromDiscard(seat)) {
-                    this.sendError(clientId, 'Yerden sadece elinizi açacaksanız taş alabilirsiniz.');
+                const canDraw = engine.canDrawFromDiscard(seat);
+                if (!canDraw || !canDraw.allowed) {
+                    this.sendError(clientId, (canDraw && canDraw.reason) || 'Yerden sadece elinizi açacaksanız taş alabilirsiniz.');
                     return;
                 }
                 engine.drawFromDiscard(seat);
-                room.lastMessage = `${player.name} yerden taş çekti (bu tur el açmak zorunda).`;
-                this.scheduleTurnTimer(room);
+                room.lastMessage = player.hasOpened
+                    ? `${player.name} yandan taş çekti.`
+                    : `${player.name} yandan taş çekti (açmak zorunda veya geri bırakabilir).`;
+                this.scheduleTurnTimer(room, true);
                 this.broadcastRoom(room, 'draw');
+                return;
+            }
+
+            if (actionType === 'return_discard') {
+                if (!engine.canReturnDrawnDiscard(seat)) {
+                    this.sendError(clientId, 'Yandan çekilmiş geri bırakılacak taş bulunmuyor.');
+                    return;
+                }
+                const resRet = engine.returnDrawnDiscard(seat);
+                if (resRet.success) {
+                    room.lastMessage = `${player.name} yandan aldığı taşı geri bıraktı.`;
+                    this.scheduleTurnTimer(room, true);
+                    this.broadcastRoom(room, 'move');
+                }
                 return;
             }
 
