@@ -9,9 +9,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (OkeyEngine) {
     'use strict';
 
-    // Gerçek oyuncu katıldıkça ilk çıkarılacak bot her zaman Mert, sonra Berk, en son Zeynep'tir.
-    const BOT_REMOVAL_ORDER = ['Mert', 'Berk', 'Zeynep'];
-    const BOT_ADD_ORDER = ['Zeynep', 'Berk', 'Mert'];
+    // Gerçek oyuncu katıldıkça ilk çıkarılacak bot her zaman Renas, sonra Lavin, en son Gülsüm'dür.
+    const BOT_REMOVAL_ORDER = ['Renas', 'Lavin', 'Gülsüm'];
+    const BOT_ADD_ORDER = ['Gülsüm', 'Lavin', 'Renas'];
     const VALID_TURN_DURATIONS = [0, 30, 45, 60, 75];
 
     class Okey101RoomAuthority {
@@ -74,7 +74,7 @@
                 phase: 'lobby',
                 hostSeat: null,
                 seats: [null, null, null, null],
-                seatBotNames: [null, 'Mert', 'Berk', 'Zeynep'],
+                seatBotNames: [null, 'Renas', 'Lavin', 'Gülsüm'],
                 settings: {
                     katlamali: Boolean(settings.katlamali),
                     paired: Boolean(settings.paired),
@@ -97,7 +97,7 @@
         }
 
         // Gerçek oyuncu sayısına göre aktif bot isimlerini korur/günceller:
-        // 1 gerçek: Mert, Berk, Zeynep | 2 gerçek: Berk, Zeynep | 3 gerçek: Zeynep | 4 gerçek: yok
+        // 1 gerçek: Renas, Lavin, Gülsüm | 2 gerçek: Lavin, Gülsüm | 3 gerçek: Gülsüm | 4 gerçek: yok
         assignBotNamesForRoom(room) {
             const emptySeats = [];
             for (let i = 0; i < 4; i++) {
@@ -138,7 +138,7 @@
         }
 
         // Gerçek oyuncu katılırken boş koltuk seçimi:
-        // Masa tamamen boşsa oda sahibi Güney (0) koltuğuna oturur; sonraki katılanlar her zaman ilk önce Mert, sonra Berk, en son Zeynep koltuğunu devralır.
+        // Masa tamamen boşsa oda sahibi Güney (0) koltuğuna oturur; sonraki katılanlar her zaman ilk önce Renas, sonra Lavin, en son Gülsüm koltuğunu devralır.
         pickJoinSeat(room) {
             if (room.seats.every(s => s === null)) {
                 return 0;
@@ -203,7 +203,9 @@
                     winner: engine.winner,
                     winType: engine.winType,
                     scores: [...engine.scores],
+                    roundScores: [...(engine.roundScores || [0, 0, 0, 0])],
                     teamScores: engine.getTeamScores(),
+                    teamRoundScores: engine.getTeamRoundScores(),
                     minRunScoreToOpen: engine.minRunScoreToOpen || 101,
                     minPairsToOpen: engine.minPairsToOpen || 5,
                     myHand: myPlayer ? myPlayer.tiles.map(t => this.serializeTile(t)) : [],
@@ -219,6 +221,8 @@
                         tileCount: p.tiles.length,
                         hasOpened: p.hasOpened,
                         openedType: p.openedType,
+                        openedScore: p.openedScore || 0,
+                        openedPairCount: p.openedPairCount || 0,
                         mustOpenThisTurn: Boolean(p.mustOpenThisTurn)
                     })),
                     discardsTop: engine.discards.map(pile => pile.length > 0 ? this.serializeTile(pile[pile.length - 1]) : null),
@@ -766,10 +770,13 @@
                     this.sendError(clientId, (canDraw && canDraw.reason) || 'Yerden sadece elinizi açacaksanız taş alabilirsiniz.');
                     return;
                 }
-                engine.drawFromDiscard(seat);
+                const drawnTile = engine.drawFromDiscard(seat);
+                const penSuffix = (drawnTile && drawnTile._leftTakePenalty)
+                    ? ` (${engine.players[drawnTile._leftTakePenalty.targetSeat].name} +${drawnTile._leftTakePenalty.amount} ceza)`
+                    : '';
                 room.lastMessage = player.hasOpened
-                    ? `${player.name} yandan taş çekti.`
-                    : `${player.name} yandan taş çekti (açmak zorunda veya geri bırakabilir).`;
+                    ? `${player.name} yandan taş çekti.${penSuffix}`
+                    : `${player.name} yandan taş çekti${penSuffix} (açmak zorunda veya geri bırakabilir).`;
                 this.scheduleTurnTimer(room, true);
                 this.broadcastRoom(room, 'draw');
                 return;
@@ -913,9 +920,17 @@
                     return;
                 }
                 engine.turnHasUndoableActions = true;
-                room.lastMessage = resLay.swappedOkey
-                    ? `${player.name} yerdeki perden OKEY aldı!`
-                    : `${player.name} açık pere taş işledi.`;
+                if (resLay.swappedOkey) {
+                    const targetSeat = resLay.okeyTakePenaltyTarget;
+                    if (targetSeat !== null && targetSeat !== undefined && engine.players[targetSeat]) {
+                        const targetName = engine.players[targetSeat].name;
+                        room.lastMessage = `${player.name}, ${targetName}'in elinden OKEY aldı! (${targetName} +101 ceza)`;
+                    } else {
+                        room.lastMessage = `${player.name} yerdeki perden OKEY aldı!`;
+                    }
+                } else {
+                    room.lastMessage = `${player.name} açık pere taş işledi.`;
+                }
                 this.broadcastRoom(room, 'move');
                 return;
             }
@@ -926,7 +941,7 @@
                     return;
                 }
                 if (player.mustOpenThisTurn && !player.hasOpened) {
-                    this.sendError(clientId, 'Yerden taş aldınız! Bu tur önce Seri Aç veya Çift Aç yapmalısınız.');
+                    this.sendError(clientId, 'Yerden taş aldınız! Bu tur el açmalı veya "Taşı Bırak" ile taşı geri bırakmalısınız.');
                     return;
                 }
 
@@ -989,7 +1004,10 @@
             const engine = room.engine;
             if (engine.gameOver) return false;
             const cur = engine.players[engine.turn];
-            if (cur && cur.isHuman && engine.turnPhase === 'draw' && engine.deck.length === 0 && !engine.canDrawFromDiscard(engine.turn)) {
+            const canUseLeft = cur && (cur.hasOpened
+                ? engine.canDrawFromDiscard(engine.turn).allowed
+                : engine.canOpenWithLeftDiscard(engine.turn).allowed);
+            if (cur && cur.isHuman && engine.turnPhase === 'draw' && engine.deck.length === 0 && !canUseLeft) {
                 engine.finishRoundByDeckExhaustion();
                 this.clearTurnTimer(room);
                 room.lastMessage = 'Deste bitti! Kalan taşlar ceza puanlarına eklendi.';
@@ -1017,8 +1035,11 @@
                     if (engine.turnPhase === 'draw') {
                         const drawChoice = engine.decideAiDraw(seat);
                         if (drawChoice === 'discard') {
-                            engine.drawFromDiscard(seat);
-                            room.lastMessage = `${bot.name} yerden taş çekti.`;
+                            const botDrawn = engine.drawFromDiscard(seat);
+                            const penSuffix = (botDrawn && botDrawn._leftTakePenalty)
+                                ? ` (${engine.players[botDrawn._leftTakePenalty.targetSeat].name} +${botDrawn._leftTakePenalty.amount} ceza)`
+                                : '';
+                            room.lastMessage = `${bot.name} yerden taş çekti.${penSuffix}`;
                         } else {
                             if (engine.deck.length === 0) {
                                 engine.finishRoundByDeckExhaustion();
@@ -1036,14 +1057,11 @@
                     }
 
                     if (!bot.hasOpened) {
-                        const evalRes = engine.evaluate101Hand(bot.tiles);
-                        const diff = engine.getBotDifficulty();
-                        const shouldOpenNow = bot.mustOpenThisTurn || diff !== 'easy' || Math.random() < 0.65;
-                        if (evalRes.canOpen && shouldOpenNow) {
-                            const openType = (diff === 'hard' && evalRes.canOpenPairs && !evalRes.canOpenRuns)
-                                ? 'pairs'
-                                : (evalRes.canOpenRuns ? 'runs' : 'pairs');
-                            const res = engine.open101Hand(seat, openType);
+                        const chosenOpenType = typeof engine.decideAiOpen === 'function'
+                            ? engine.decideAiOpen(seat)
+                            : null;
+                        if (chosenOpenType) {
+                            const res = engine.open101Hand(seat, chosenOpenType);
                             if (res.success) {
                                 if (res.allPairsCancelled) {
                                     this.clearTurnTimer(room);
@@ -1051,21 +1069,58 @@
                                     this.broadcastRoom(room, 'win');
                                     return;
                                 }
-                                const label = openType === 'runs' ? `${res.score} puan` : `${res.pairs} çift`;
+                                const label = chosenOpenType === 'runs' ? `${res.score} puan` : `${res.pairs} çift`;
                                 room.lastMessage = `${bot.name} elini masaya açtı! (${label})`;
                                 this.broadcastRoom(room, 'move');
                                 await this.sleep(600);
                                 if (room.phase !== 'playing' || engine.gameOver || expectedToken !== room.roundToken) return;
                             }
                         }
+
+                        // Güvenlik ağı: yandan taş çekip kurallara göre açamadıysa taşı geri bırakıp desteden çek (asla kilitlenme!)
+                        if (bot.mustOpenThisTurn && !bot.hasOpened) {
+                            if (engine.canReturnDrawnDiscard(seat)) {
+                                engine.returnDrawnDiscard(seat);
+                                if (engine.deck.length === 0) {
+                                    engine.finishRoundByDeckExhaustion();
+                                    this.clearTurnTimer(room);
+                                    room.lastMessage = 'Deste bitti! Kalan taşlar ceza puanlarına eklendi.';
+                                    this.broadcastRoom(room, 'win');
+                                    return;
+                                }
+                                engine.drawFromDeck(seat);
+                                room.lastMessage = `${bot.name} ortadan taş çekti.`;
+                                this.broadcastRoom(room, 'draw');
+                                await this.sleep(450);
+                                if (room.phase !== 'playing' || engine.gameOver || expectedToken !== room.roundToken) return;
+                            } else {
+                                bot.mustOpenThisTurn = false;
+                            }
+                        }
                     }
 
                     if (bot.hasOpened) {
                         const diff = engine.getBotDifficulty();
-                        const extra = engine.openAdditional101Melds(seat);
-                        const laid = (diff === 'easy' && Math.random() < 0.45) ? 0 : engine.autoLayOffAllPossible(seat, true);
-                        if (extra.success || laid > 0) {
-                            room.lastMessage = `${bot.name} masaya per/taş işledi.`;
+                        let totalMeldsAdded = 0;
+                        let totalTilesLaid = 0;
+                        // Okey çalma -> yeni per açma -> taş işleme zincirini sonuna kadar uygula
+                        for (let iter = 0; iter < 8; iter++) {
+                            const laid = (diff === 'easy' && iter === 0 && Math.random() < 0.35)
+                                ? 0
+                                : engine.autoLayOffAllPossible(seat, true);
+                            const extra = engine.openAdditional101Melds(seat);
+                            const addedCount = extra && extra.success ? (extra.count || 0) : 0;
+                            totalMeldsAdded += addedCount;
+                            totalTilesLaid += laid;
+                            if (laid === 0 && addedCount === 0) break;
+                            if (bot.tiles.length <= 1) break;
+                        }
+                        if (totalMeldsAdded > 0 || totalTilesLaid > 0) {
+                            room.lastMessage = totalMeldsAdded > 0 && totalTilesLaid > 0
+                                ? `${bot.name} masaya ${totalMeldsAdded} yeni per açtı, ${totalTilesLaid} taş işledi.`
+                                : (totalMeldsAdded > 0
+                                    ? `${bot.name} masaya ${totalMeldsAdded} yeni per açtı.`
+                                    : `${bot.name} masaya ${totalTilesLaid} taş işledi.`);
                             this.broadcastRoom(room, 'move');
                             await this.sleep(450);
                             if (room.phase !== 'playing' || engine.gameOver || expectedToken !== room.roundToken) return;
@@ -1076,15 +1131,32 @@
                         const lastTile = bot.tiles[0];
                         const winRes = engine.finishRoundWithWinner(seat, lastTile.id, 'normal');
                         this.clearTurnTimer(room);
-                        room.lastMessage = winRes && winRes.discardedOkey
-                            ? `${bot.name} OKEY atarak 101 elini bitirdi!`
-                            : `${bot.name} 101 elini bitirdi!`;
+                        if (winRes && winRes.winType === 'elden_okey') {
+                            room.lastMessage = `${bot.name} ELDEN OKEY atarak 101 elini bitirdi!`;
+                        } else if (winRes && winRes.winType === 'elden') {
+                            room.lastMessage = `${bot.name} ELDEN 101 elini bitirdi!`;
+                        } else if (winRes && winRes.winType === 'pairs_okey') {
+                            room.lastMessage = `${bot.name} ÇİFT + OKEY atarak 101 elini bitirdi!`;
+                        } else if (winRes && winRes.winType === 'pairs') {
+                            room.lastMessage = `${bot.name} ÇİFT ile 101 elini bitirdi!`;
+                        } else if (winRes && winRes.discardedOkey) {
+                            room.lastMessage = `${bot.name} OKEY atarak 101 elini bitirdi!`;
+                        } else {
+                            room.lastMessage = `${bot.name} 101 elini bitirdi!`;
+                        }
                         this.broadcastRoom(room, 'win');
                         return;
                     }
 
                     const discardTileId = engine.decideAiDiscard(seat);
-                    engine.discardTile(seat, discardTileId);
+                    const discarded = engine.discardTile(seat, discardTileId);
+                    if (!discarded) {
+                        // Son çare güvenlik ağı: eğer bir sebeple taş atılamadıysa turu kilitleme
+                        bot.mustOpenThisTurn = false;
+                        if (bot.tiles.length > 0) {
+                            engine.discardTile(seat, bot.tiles[0].id);
+                        }
+                    }
 
                     if (engine.deck.length === 0) {
                         engine.finishRoundByDeckExhaustion();
@@ -1095,7 +1167,13 @@
                     }
 
                     const nextName = engine.players[engine.turn].name;
-                    room.lastMessage = `${bot.name} taş attı. Sıra: ${nextName}`;
+                    if (discarded && discarded._penaltyReason === 'okey_discard_penalty') {
+                        room.lastMessage = `${bot.name} OKEY attı! (+101 ceza) · Sıra: ${nextName}`;
+                    } else if (discarded && discarded._penaltyReason === 'islek_tile_penalty') {
+                        room.lastMessage = `${bot.name} işlek taş attı! (+101 ceza) · Sıra: ${nextName}`;
+                    } else {
+                        room.lastMessage = `${bot.name} taş attı. Sıra: ${nextName}`;
+                    }
                     this.scheduleTurnTimer(room);
                     this.broadcastRoom(room, 'discard');
                     await this.sleep(400);
